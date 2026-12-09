@@ -89,21 +89,68 @@ def _internal_history_paths(ref: str) -> list[str]:
     return sorted(found)
 
 
-def _personal_path_commits(ref: str) -> list[str]:
-    """Commits that introduced or removed the workstation's personal path."""
+def _personal_path_history(refs: list[str], repository: Path) -> dict[str, list[str]]:
+    """Scan the union once per exact token, then attribute matching commits to refs."""
+    if not refs:
+        return {}
     found: set[str] = set()
     for token in PERSONAL_PATHS:
         result = subprocess.run(
-            ["git", "log", ref, "--format=%H", f"-S{token}", "--"],
+            ["git", "log", "--stdin", "--format=%H", f"-S{token}", "--"],
+            input="".join(f"{ref}\n" for ref in refs),
             capture_output=True,
             text=True,
-            cwd=REPO,
+            cwd=repository,
             check=False,
         )
         if result.returncode != 0:
-            raise RuntimeError(f"HISTORY_GUARD_REF_UNREADABLE:{ref}")
+            raise RuntimeError("HISTORY_GUARD_PUBLISHED_HISTORY_UNREADABLE")
         found.update(result.stdout.split())
-    return sorted(found)
+
+    offending: dict[str, list[str]] = {}
+    for commit in sorted(found):
+        for ref in refs:
+            reachable = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", commit, ref],
+                capture_output=True,
+                cwd=repository,
+                check=False,
+            )
+            if reachable.returncode == 0:
+                offending.setdefault(ref, []).append(commit)
+            elif reachable.returncode != 1:
+                raise RuntimeError(f"HISTORY_GUARD_REF_UNREADABLE:{ref}")
+    return offending
+
+
+def test_personal_path_union_preserves_ref_attribution(tmp_path: Path) -> None:
+    """A public ref retaining a deleted path must still be identified."""
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "History guard fixture")
+    git("config", "user.email", "fixture@example.test")
+    git("commit", "-q", "--allow-empty", "-m", "baseline")
+    git("switch", "-q", "-c", "old")
+    note = tmp_path / "note.txt"
+    note.write_text(PERSONAL_PATHS[1] + "\n", encoding="utf-8")
+    git("add", "note.txt")
+    git("commit", "-q", "-m", "introduce fixture path")
+    introduced = git("rev-parse", "HEAD")
+    git("tag", "leaked-tag")
+    git("rm", "-q", "note.txt")
+    git("commit", "-q", "-m", "remove fixture path")
+    removed = git("rev-parse", "HEAD")
+    git("update-ref", "refs/pull/42/head", removed)
+    git("switch", "-q", "main")
+
+    assert _personal_path_history(
+        ["HEAD", "refs/heads/main", "refs/tags/leaked-tag", "refs/pull/42/head"], tmp_path,
+    ) == {
+        "refs/tags/leaked-tag": [introduced],
+        "refs/pull/42/head": sorted([introduced, removed]),
+    }
 
 
 def test_the_internal_history_detector_recognises_every_exclusion_form() -> None:
@@ -305,8 +352,7 @@ def test_no_personal_workstation_path_is_published_now_or_in_history() -> None:
     assert not current.stdout.splitlines(), (
         f"PUBLISHED_PERSONAL_PATHS_CURRENT:{current.stdout.splitlines()}"
     )
-    leaks = {ref: _personal_path_commits(ref) for ref in _published_refs()}
-    offending = {ref: commits for ref, commits in leaks.items() if commits}
+    offending = _personal_path_history(_published_refs(), REPO)
     assert not offending, (
         "PUBLISHED_HISTORY_PERSONAL_PATHS: personal workstation paths remain reachable; "
         "an owner-authorized history rewrite is required: "
