@@ -15,8 +15,9 @@ from typing import cast
 from mds650.b1v3_provider_preflight_runner_v2 import (
     ProviderSecrets,
     execute_preflight,
-    render_report,
+    require_prospective_destination,
     write_if_identical,
+    write_preflight_report,
 )
 from mds650.b1v3_provider_preflight_v2 import (
     B1V3PreflightError,
@@ -47,6 +48,8 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     mode.add_argument("--check-only", action="store_true")
     mode.add_argument("--smoke", action="store_true")
     mode.add_argument("--execute", action="store_true")
+    parser.add_argument("--selector-backend", choices=("python", "rust"), default="python")
+    parser.add_argument("--selector-binary-sha256", help="Expected SHA-256 of the Rust extension")
     parser.add_argument("--confirmation-plan", type=Path, default=DEFAULT_CONFIRMATION_PLAN)
     parser.add_argument("--plan-output", type=Path, default=DEFAULT_PLAN_OUTPUT)
     parser.add_argument("--report-output", type=Path)
@@ -168,6 +171,12 @@ def _default_report_path(report: Mapping[str, object], *, smoke: bool) -> Path:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _arguments(argv)
     try:
+        if args.selector_backend == "rust" and not args.check_only:
+            require_prospective_destination(args.plan_output, historical_root=DEFAULT_ARTIFACT_ROOT)
+            require_prospective_destination(
+                args.report_output, historical_root=DEFAULT_ARTIFACT_ROOT,
+            )
+            require_prospective_destination(args.raw_root, historical_root=DEFAULT_RAW_ROOT)
         full_plan = _build_full_plan(args.confirmation_plan)
         plan_state = write_if_identical(args.plan_output, full_plan.to_canonical_json() + b"\n")
         if args.check_only:
@@ -192,6 +201,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_plan,
             secrets=_secrets(),
             raw_root=args.raw_root,
+            selector_backend=args.selector_backend,
+            selector_binary_sha256=args.selector_binary_sha256,
             free_bytes=_free_bytes_on_data_volume(args.raw_root),
         )
         validate_json_schema(
@@ -200,7 +211,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             error_code="B1V3_PREFLIGHT_REPORT",
         )
         report_path = args.report_output or _default_report_path(report, smoke=bool(args.smoke))
-        report_state = write_if_identical(report_path, render_report(report))
+        report_state = write_preflight_report(
+            report_path, report, selector_binary_sha256=args.selector_binary_sha256,
+        )
     except B1V3PreflightError as exc:
         print(json.dumps({"code": str(exc), "status": "FAILED_CLOSED"}, sort_keys=True))
         return 2

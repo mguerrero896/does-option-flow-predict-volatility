@@ -1,0 +1,117 @@
+name: Rust contract grid
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  wheel:
+    name: Wheel and selector parity (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            maturin-sha256: 837db2f4d93d4899c3ac393fb3cc9eebf35b6002336e5d574f4a4fb6c49fe283
+          - os: windows-2025
+            maturin-sha256: 9d43a2adf51a2794e907a8f7dbad06eb114d5edb0909c73c1fa9040f15e584e9
+          - os: macos-15
+            maturin-sha256: 131fcc17ddb3ccc48aa183d2172ebf994c322b858e1b9694fb8744d783df66f6
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
+      MATURIN_VERSION: "1.16.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
+        with:
+          python-version: "3.12"
+
+      - name: Install locked MDS650 without editable imports
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv sync --locked --no-editable
+          $python = (uv run --locked --no-sync python -c "import sys; print(sys.executable)").Trim()
+          "PYO3_PYTHON=$python" >> $env:GITHUB_ENV
+
+      - name: Install pinned Rust and check the crate
+        working-directory: rust/contract_grid
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --component clippy
+          rustc --version --verbose
+          cargo fmt --all -- --check
+          cargo build --locked
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build the wheel in release mode
+        working-directory: rust/contract_grid
+        env:
+          MATURIN_SHA256: ${{ matrix.maturin-sha256 }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $buildEnv = Join-Path $env:RUNNER_TEMP "selector-build"
+          $requirements = Join-Path $env:RUNNER_TEMP "maturin-build.txt"
+          $wheelDir = Join-Path $env:RUNNER_TEMP "selector-wheels"
+          uv venv --python $env:PYO3_PYTHON $buildEnv
+          $venvPython = if ($IsWindows) { "Scripts/python.exe" } else { "bin/python" }
+          $buildPython = Join-Path $buildEnv $venvPython
+          "maturin==$env:MATURIN_VERSION --hash=sha256:$env:MATURIN_SHA256" |
+            Set-Content -LiteralPath $requirements -Encoding utf8
+          uv pip install --python $buildPython --no-deps --require-hashes --only-binary :all: -r $requirements
+          $buildArgs = @("--release", "--locked", "--interpreter", $env:PYO3_PYTHON, "--out", $wheelDir)
+          if ($IsLinux) { $buildArgs += @("--compatibility", "linux") }
+          & $buildPython -m maturin build @buildArgs
+          $wheels = @(Get-ChildItem -LiteralPath $wheelDir -Filter "*.whl" -File)
+          if ($wheels.Count -ne 1) { throw "Expected one release wheel, found $($wheels.Count)." }
+          "SELECTOR_WHEEL=$($wheels[0].FullName)" >> $env:GITHUB_ENV
+          $hash = Get-FileHash -LiteralPath $wheels[0].FullName -Algorithm SHA256
+          $hash
+          "$($hash.Hash.ToLowerInvariant())  $($wheels[0].Name)" |
+            Set-Content -LiteralPath "$($wheels[0].FullName).sha256" -Encoding ascii
+
+      - name: Install and import the sidecar in a clean environment
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $smokeEnv = Join-Path $env:RUNNER_TEMP "selector-smoke"
+          uv venv --python $env:PYO3_PYTHON $smokeEnv
+          $venvPython = if ($IsWindows) { "Scripts/python.exe" } else { "bin/python" }
+          $smokePython = Join-Path $smokeEnv $venvPython
+          uv pip install --python $smokePython --no-deps $env:SELECTOR_WHEEL
+          Push-Location -LiteralPath $smokeEnv
+          try {
+            & $smokePython -I -c "import importlib.util as util; import mds650_contract_grid_native as native; assert util.find_spec('mds650') is None; print(native.__file__); assert native.SELECTOR_ABI == 1; assert callable(native.select_contract_grid)"
+          } finally {
+            Pop-Location
+          }
+
+      - name: Run the original contract test and require the installed Rust backend
+        env:
+          MDS650_REQUIRE_NATIVE_SELECTOR: "1"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv pip install --python $env:PYO3_PYTHON --no-deps $env:SELECTOR_WHEEL
+          & $env:PYO3_PYTHON -m pytest tests/unit/test_massive_contract_selection_v1.py tests/unit/test_massive_contract_selection_rust.py tests/unit/test_run_b1v3_provider_preflight_rust.py
+
+      - name: Keep the verified wheel and SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: contract-grid-${{ matrix.os }}-cp312
+          path: |
+            ${{ env.SELECTOR_WHEEL }}
+            ${{ env.SELECTOR_WHEEL }}.sha256
+          if-no-files-found: error
+          retention-days: 14

@@ -14,8 +14,9 @@ from mds650.b1v3_confirmation import canonical_sha256
 from mds650.b1v3_provider_preflight_runner_v2 import (
     ProviderSecrets,
     execute_preflight,
-    render_report,
+    require_prospective_destination,
     write_if_identical,
+    write_preflight_report,
 )
 from mds650.b1v3_provider_preflight_v2 import (
     B1V3PreflightError,
@@ -128,11 +129,19 @@ def _secrets() -> ProviderSecrets:
     )
 
 
+DEFAULT_OUTPUT_ROOT = (
+    ROOT / "artifacts/b1_diagnostic_replication/provider_preflight/market_controls"
+)
+DEFAULT_RAW_ROOT = Path(r"D:\MDS650\b1_diagnostic_replication\provider_preflight")
+
+
 def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-only", action="store_true")
     mode.add_argument("--execute", action="store_true")
+    parser.add_argument("--selector-backend", choices=("python", "rust"), default="python")
+    parser.add_argument("--selector-binary-sha256", help="Expected SHA-256 of the Rust extension")
     parser.add_argument(
         "--source-plan",
         type=Path,
@@ -157,13 +166,12 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=ROOT
-        / "artifacts/b1_diagnostic_replication/provider_preflight/market_controls",
+        default=DEFAULT_OUTPUT_ROOT,
     )
     parser.add_argument(
         "--raw-root",
         type=Path,
-        default=Path(r"D:\MDS650\b1_diagnostic_replication\provider_preflight"),
+        default=DEFAULT_RAW_ROOT,
     )
     return parser.parse_args(argv)
 
@@ -172,6 +180,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Freeze the supplement, then optionally execute authenticated probes."""
     args = _arguments(argv)
     try:
+        if args.selector_backend == "rust" and not args.check_only:
+            require_prospective_destination(
+                args.output_root, historical_root=DEFAULT_OUTPUT_ROOT.parent,
+            )
+            require_prospective_destination(args.raw_root, historical_root=DEFAULT_RAW_ROOT)
         plan = build_market_control_plan(
             _read_object(args.source_plan, code="MARKET_CONTROL_SOURCE_PLAN_MISSING")
         )
@@ -205,6 +218,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             plan,
             secrets=_secrets(),
             raw_root=args.raw_root,
+            selector_backend=args.selector_backend,
+            selector_binary_sha256=args.selector_binary_sha256,
             free_bytes=int(shutil.disk_usage(f"{resolved.drive}\\").free),
         )
         validate_json_schema(
@@ -212,9 +227,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             schema_path=args.report_schema,
             error_code="MARKET_CONTROL_REPORT",
         )
-        report_state = write_if_identical(
-            args.output_root / "provider_preflight_report.json",
-            render_report(report),
+        report_state = write_preflight_report(
+            args.output_root / "provider_preflight_report.json", report,
+            selector_binary_sha256=args.selector_binary_sha256,
         )
     except (B1V3PreflightError, ValueError) as exc:
         print(json.dumps({"status": "FAILED_CLOSED", "code": str(exc)}, sort_keys=True))

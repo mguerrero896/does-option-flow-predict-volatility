@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "mds650-contract-grid-native"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+description = "Native selection for the MDS650 historical option contract grid"
+
+[tool.maturin]
+bindings = "pyo3"
+features = ["extension-module"]
+module-name = "mds650_contract_grid_native"

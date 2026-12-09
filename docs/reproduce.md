@@ -31,6 +31,9 @@ cd does-option-flow-predict-volatility
 uv sync --frozen
 ```
 
+The [native contract selector guide](rust_contract_grid.md) covers the Rust wheel,
+the offline provider preflight test and the executable identity for future runs.
+
 ### First reproduce a figure you can inspect
 
 ```sh
@@ -66,6 +69,11 @@ Contract tests check artifact identities, scientific reporting, source timing,
 archived evidence, translated numerical claims and internal Markdown links. Some
 checks explicitly skip when their licensed oracle or optional training dependency
 is unavailable; a skip is not evidence that the missing computation passed.
+For the published-history checks, use a separate clone from GitHub if your
+development checkout keeps local archival tags. The guard examines the
+references present in the test checkout. The CI job also retrieves the
+published pull-request references.
+
 The same commands work in PowerShell and POSIX shells. The verifier requires a clean
 committed checkout descended from `origin/main` and writes its logs outside the clone.
 It isolates inherited private evidence settings and records the two declared public-tier
