@@ -22,8 +22,9 @@ from mds650.b1v3_confirmation import canonical_sha256  # noqa: E402
 from mds650.b1v3_provider_preflight_runner_v2 import (  # noqa: E402
     ProviderSecrets,
     execute_preflight,
-    render_report,
+    require_prospective_destination,
     write_if_identical,
+    write_preflight_report,
 )
 from mds650.b1v3_provider_preflight_v2 import (  # noqa: E402
     B1V3PreflightError,
@@ -120,12 +121,18 @@ def _report_path(
     return output_root / "blocked" / f"provider_preflight_{digest[:16]}.json"
 
 
+DEFAULT_OUTPUT_ROOT = ROOT / "artifacts/b1_diagnostic_replication/provider_preflight"
+DEFAULT_RAW_ROOT = Path(r"D:\MDS650\b1_diagnostic_replication\provider_preflight")
+
+
 def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-only", action="store_true")
     mode.add_argument("--smoke", action="store_true")
     mode.add_argument("--execute", action="store_true")
+    parser.add_argument("--selector-backend", choices=("python", "rust"), default="python")
+    parser.add_argument("--selector-binary-sha256", help="Expected SHA-256 of the Rust extension")
     parser.add_argument(
         "--preregistration",
         type=Path,
@@ -149,12 +156,12 @@ def _arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-root",
         type=Path,
-        default=ROOT / "artifacts/b1_diagnostic_replication/provider_preflight",
+        default=DEFAULT_OUTPUT_ROOT,
     )
     parser.add_argument(
         "--raw-root",
         type=Path,
-        default=Path(r"D:\MDS650\b1_diagnostic_replication\provider_preflight"),
+        default=DEFAULT_RAW_ROOT,
     )
     parser.add_argument("--smoke-asset", default="AAPL")
     parser.add_argument("--smoke-date")
@@ -165,6 +172,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Validate the plan or execute one bounded authenticated preflight."""
     args = _arguments(argv)
     try:
+        if args.selector_backend == "rust" and not args.check_only:
+            require_prospective_destination(args.output_root, historical_root=DEFAULT_OUTPUT_ROOT)
+            require_prospective_destination(args.raw_root, historical_root=DEFAULT_RAW_ROOT)
         plan = build_replication_provider_preflight_plan(
             _read_object(args.preregistration)
         )
@@ -203,6 +213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_plan,
             secrets=_secrets(),
             raw_root=args.raw_root,
+            selector_backend=args.selector_backend,
+            selector_binary_sha256=args.selector_binary_sha256,
             free_bytes=_free_bytes(args.raw_root),
         )
         validate_json_schema(
@@ -213,7 +225,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         report_path = _report_path(
             report, output_root=args.output_root, smoke=bool(args.smoke)
         )
-        report_state = write_if_identical(report_path, render_report(report))
+        report_state = write_preflight_report(
+            report_path, report, selector_binary_sha256=args.selector_binary_sha256,
+        )
     except (B1V3PreflightError, ValueError) as exc:
         print(json.dumps({"code": str(exc), "status": "FAILED_CLOSED"}, sort_keys=True))
         return 2

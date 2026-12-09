@@ -31,6 +31,9 @@ cd does-option-flow-predict-volatility
 uv sync --frozen
 ```
 
+The [native contract selector guide](rust_contract_grid.md) covers the Rust wheel,
+the offline provider preflight test and the executable identity for future runs.
+
 ### First reproduce a figure you can inspect
 
 ```sh

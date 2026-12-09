@@ -12,10 +12,13 @@ import hashlib
 import json
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
+from os import link
 from pathlib import Path
-from typing import Final, cast
+from tempfile import NamedTemporaryFile
+from typing import Final, Literal, cast
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx
@@ -36,6 +39,12 @@ from mds650.massive_contract_selection_v1 import (
     HistoricalOptionContract,
     SelectedContract,
     select_contract_grid,
+)
+from mds650.massive_contract_selection_v2 import (
+    SELECTOR_ABI,
+    ContractGridSelector,
+    RustSelectorError,
+    bind_rust_contract_grid,
 )
 
 FMP_BASE_URL: Final[str] = "https://financialmodelingprep.com"
@@ -306,6 +315,8 @@ def execute_preflight(
     raw_root: Path,
     free_bytes: int,
     transport: httpx.BaseTransport | None = None,
+    selector_backend: Literal["python", "rust"] = "python",
+    selector_binary_sha256: str | None = None,
 ) -> dict[str, object]:
     """Execute the bounded historical-availability checks for a frozen plan.
 
@@ -321,6 +332,10 @@ def execute_preflight(
         Observed free bytes on the same evidence volume before transport.
     transport
         Optional HTTPX transport used by deterministic contract tests.
+    selector_backend
+        Python reference or the prospective Rust selector.
+    selector_binary_sha256
+        Expected SHA-256 of the native extension. Required for Rust.
 
     Returns
     -------
@@ -334,6 +349,14 @@ def execute_preflight(
     timestamps and does not authorize outcome/model access.
     """
     _validate_execution_plan(plan)
+    selector: ContractGridSelector = select_contract_grid
+    if selector_backend == "rust":
+        try:
+            selector = bind_rust_contract_grid(selector_binary_sha256)
+        except RustSelectorError as exc:
+            raise B1V3PreflightError(f"B1V3_PREFLIGHT_{exc}") from exc
+    elif selector_backend != "python" or selector_binary_sha256 is not None:
+        raise B1V3PreflightError("B1V3_PREFLIGHT_SELECTOR_CONFIGURATION_INVALID")
     validate_storage_gate(free_bytes=free_bytes)
     budget = build_request_budget(asset_count=len(plan.assets), session_count=len(plan.sessions))
     store = _EvidenceStore(raw_root)
@@ -369,7 +392,7 @@ def execute_preflight(
                         reason="MASSIVE_BLOCKED_MISSING_FMP_SPOT",
                     )
                 else:
-                    record = _run_massive(client, session, asset, spot)
+                    record = _run_massive(client, session, asset, spot, selector)
                 massive_records.append(record)
                 _append_blocker(record, blockers)
     finally:
@@ -446,17 +469,70 @@ def render_report(report: Mapping[str, object]) -> bytes:
 
 
 def write_if_identical(path: Path, content: bytes) -> str:
-    """Create immutable evidence or accept a byte-identical replay."""
+    """Publish complete evidence atomically or accept a byte-identical replay."""
+    temporary_path = None
     try:
-        if path.exists():
-            if path.read_bytes() == content:
-                return "IDENTICAL"
-            raise B1V3PreflightError("B1V3_PREFLIGHT_REPORT_OUTPUT_CONFLICT")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=path.parent, prefix=".preflight-", delete=False) as file:
+                temporary_path = Path(file.name)
+                file.write(content)
+            try:
+                # A same-directory hard link atomically publishes the complete
+                # file and refuses to replace the winner of a concurrent write.
+                link(temporary_path, path)
+                return "CREATED"
+            except FileExistsError:
+                pass
+        if path.read_bytes() == content:
+            return "IDENTICAL"
     except OSError as exc:
         raise B1V3PreflightError("B1V3_PREFLIGHT_REPORT_WRITE_FAILED") from exc
-    return "CREATED"
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
+    raise B1V3PreflightError("B1V3_PREFLIGHT_REPORT_OUTPUT_CONFLICT")
+
+
+def require_prospective_destination(path: Path | None, *, historical_root: Path) -> None:
+    """Keep native-run artifacts outside the historical preflight destinations."""
+    if path is None or path.resolve().is_relative_to(historical_root.resolve()):
+        raise B1V3PreflightError("B1V3_PREFLIGHT_SELECTOR_RUST_NEW_DESTINATION_REQUIRED")
+
+
+def write_preflight_report(
+    path: Path,
+    report: Mapping[str, object],
+    *,
+    selector_binary_sha256: str | None = None,
+) -> str:
+    """Write the report and, for Rust runs, its separate execution identity."""
+    content = render_report(report)
+    if selector_binary_sha256 is not None:
+        receipt: dict[str, object] = {
+            "schema_version": "massive-contract-grid-selector-receipt-1",
+            "backend": "rust",
+            "selector_abi": SELECTOR_ABI,
+            "binary_sha256": selector_binary_sha256,
+            "plan_sha256": report["plan_sha256"],
+            "report_sha256": report["report_sha256"],
+            "contract_selection_rule_id": report["contract_selection_rule_id"],
+        }
+        receipt["receipt_sha256"] = _sha256_hex(receipt)
+        receipt_path = path.with_suffix(".selector.json")
+        receipt_content = canonical_json(receipt) + b"\n"
+        # Check both destinations before writing either file.
+        for destination, expected in ((path, content), (receipt_path, receipt_content)):
+            try:
+                if destination.exists() and destination.read_bytes() != expected:
+                    raise B1V3PreflightError("B1V3_PREFLIGHT_REPORT_OUTPUT_CONFLICT")
+            except OSError as exc:
+                raise B1V3PreflightError("B1V3_PREFLIGHT_REPORT_WRITE_FAILED") from exc
+        report_state = write_if_identical(path, content)
+        write_if_identical(receipt_path, receipt_content)
+        return report_state
+    return write_if_identical(path, content)
 
 
 def _run_fmp(
@@ -564,13 +640,14 @@ def _run_massive(
     session: CandidateSession,
     asset: str,
     spot: float,
+    selector: ContractGridSelector,
 ) -> dict[str, object]:
     base_key = f"massive/{session.date}/{asset}"
     responses: list[_CachedResponse] = []
     try:
         candidates, search_responses = _massive_candidates(client, session, asset, spot, base_key)
         responses.extend(search_responses)
-        selected_grid = select_contract_grid(
+        selected_grid = selector(
             candidates,
             asset=asset,
             as_of=date.fromisoformat(session.date),
