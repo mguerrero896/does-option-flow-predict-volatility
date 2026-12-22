@@ -41,12 +41,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-import lightgbm
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from mds650.rp2.ladder import VARIANCE_FLOOR, _fit_boosted
 from mds650.rp2.panel import (
     B0_FEATURES,
     B1_FEATURES,
@@ -62,6 +60,7 @@ from mds650.rp2.preprocessing import (
     transform_features,
 )
 from mds650.rp2.qlike_objective import EXPONENT_CLIP, lightgbm_metric, lightgbm_objective
+from mds650.rp3.numpy_scoring import NumericEnsemble, read_verified_model
 
 type FloatArray = npt.NDArray[np.float64]
 type BoolArray = npt.NDArray[np.bool_]
@@ -77,6 +76,8 @@ BASE_MODEL: Final = "b1"
 EXPANDED_MODEL: Final = "b1_plus_index"
 
 MANIFEST_NAME: Final = "freeze_manifest.json"
+# Independent of the model directory. Changing this pin requires a reviewed RP3 seal.
+SEALED_MANIFEST_SHA256: Final = "6e5a3e4b0389fb79b2089aa862bec155ab2c939d6ceb26a3988c4c7d55b87c12"
 _MODEL_FILES: Final = {BASE_MODEL: "b1_model.txt", EXPANDED_MODEL: "b1_plus_index_model.txt"}
 
 #: Tolerance for the freeze-time round trip and for the index-reproduction check. The
@@ -143,7 +144,7 @@ class FrozenForecasters:
     """The deserialized program: two boosters, two preprocessors, one frozen index."""
 
     manifest: dict[str, object]
-    boosters: dict[str, lightgbm.Booster]
+    boosters: dict[str, NumericEnsemble]
     init_scores: dict[str, float]
     model_preprocessor: FittedPreprocessor
     index_preprocessor: FittedPreprocessor
@@ -253,6 +254,9 @@ def freeze(
     own round trip.
     """
 
+    # Training is optional for inference and requires the full research environment.
+    from mds650.rp2.ladder import VARIANCE_FLOOR, _fit_boosted
+
     theta_payload = json.loads(theta_path.read_text(encoding="utf-8"))
     assert isinstance(theta_payload, dict)
     if theta_payload.get("self_sha256") != _canonical_sha256(theta_payload):
@@ -347,14 +351,15 @@ def freeze(
         # Binary write, deliberately: text-mode writing on Windows translates \n to
         # CRLF, the recorded hash then names bytes git never stores, and every fresh
         # checkout fails verification. The bytes hashed are the bytes stored, everywhere.
-        model_path.write_bytes(booster.model_to_string().encode("utf-8"))
+        model_bytes = booster.model_to_string().encode("utf-8")
+        model_path.write_bytes(model_bytes)
         raw = start + np.asarray(booster.predict(design), dtype=np.float64)
         in_memory[name] = np.asarray(
             np.exp(np.clip(raw, -EXPONENT_CLIP, EXPONENT_CLIP)), dtype=np.float64
         )
         models[name] = {
             "file": _MODEL_FILES[name],
-            "sha256": _sha256_file(model_path),
+            "sha256": hashlib.sha256(model_bytes).hexdigest(),
             "init_score": start,
             "fit_record": record,
         }
@@ -380,7 +385,8 @@ def freeze(
         },
         "seed": SEED,
     }
-    manifest["self_sha256"] = _canonical_sha256(manifest)
+    digest = _canonical_sha256(manifest)
+    manifest["self_sha256"] = digest
     manifest_path = output_dir / MANIFEST_NAME
     manifest_path.write_bytes(
         (json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode(
@@ -389,7 +395,7 @@ def freeze(
     )
 
     # Round trip: what was written must predict exactly what was fitted.
-    reloaded = load_frozen(output_dir)
+    reloaded = load_frozen(output_dir, expected_manifest_sha256=digest)
     replayed = reloaded.predict(frame, allow_training_window=True)
     for name, values in in_memory.items():
         drift = float(np.max(np.abs(replayed[name] - values)))
@@ -398,31 +404,56 @@ def freeze(
     return manifest
 
 
-def load_frozen(directory: Path) -> FrozenForecasters:
-    """Reconstruct the frozen program from disk, verifying every recorded hash."""
+def _read_bounded(path: Path, limit: int) -> bytes:
+    """Refuse oversized inputs before allocating a complete file or decoding it."""
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("RP3_FROZEN_INPUT_TOO_LARGE")
+    return data
+
+
+def load_frozen(
+    directory: Path, *, expected_manifest_sha256: str = SEALED_MANIFEST_SHA256
+) -> FrozenForecasters:
+    """Load the sealed pair or verify a fresh freeze against an in-memory digest.
+
+    Never take the expected digest from an input directory or model supplier.
+    The scoring path always uses the reviewed seal.
+    """
 
     manifest_path = directory / MANIFEST_NAME
     if not manifest_path.is_file():
         raise FileNotFoundError(f"RP3_FROZEN_MANIFEST_MISSING:{manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(_read_bounded(manifest_path, 1024 * 1024).decode("utf-8"))
     assert isinstance(manifest, dict)
-    if manifest.get("self_sha256") != _canonical_sha256(manifest):
+    digest = _canonical_sha256(manifest)
+    if manifest.get("self_sha256") != digest:
         raise ValueError("RP3_FROZEN_MANIFEST_HASH_MISMATCH")
+    if digest != expected_manifest_sha256:
+        raise ValueError("RP3_FROZEN_MANIFEST_UNTRUSTED")
 
     models = manifest["models"]
     assert isinstance(models, dict)
-    boosters: dict[str, lightgbm.Booster] = {}
+    if {name: record["file"] for name, record in models.items()} != _MODEL_FILES:
+        raise ValueError("RP3_FROZEN_MODEL_LAYOUT_MISMATCH")
+
+    # Approve both files before calling the NumPy reader. Pass the exact bytes
+    # we checked, without reopening a path between verification and decoding.
+    verified: dict[str, bytes] = {}
     init_scores: dict[str, float] = {}
-    for name, record in models.items():
+    for name, filename in _MODEL_FILES.items():
+        record = models[name]
         assert isinstance(record, dict)
-        model_path = directory / str(record["file"])
-        if _sha256_file(model_path) != record["sha256"]:
+        data = _read_bounded(directory / filename, 16 * 1024 * 1024)
+        if hashlib.sha256(data).hexdigest() != record["sha256"]:
             raise ValueError(f"RP3_FROZEN_MODEL_HASH_MISMATCH:{name}")
-        boosters[name] = lightgbm.Booster(model_str=model_path.read_text(encoding="utf-8"))
+        verified[name] = data
         init_score = record["init_score"]
         assert isinstance(init_score, float)
         init_scores[name] = init_score
 
+    boosters = {name: read_verified_model(data) for name, data in verified.items()}
     model_pre = manifest["model_preprocessor"]
     index_block = manifest["index"]
     assert isinstance(model_pre, dict)

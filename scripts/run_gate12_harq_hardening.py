@@ -26,10 +26,10 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from lightgbm import LGBMRegressor
 
 from mds650 import har, inference
 from mds650.config import provisional_data_root
+from mds650.training import TrainingRegressor
 
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = provisional_data_root()
@@ -152,11 +152,7 @@ def _prepare(spec: dict[str, Any]) -> pl.DataFrame:
         .sort("asset", "session_date")
         .with_columns(
             pl.col("session_rv_proxy").shift(1).over("asset").alias("har_rv_day"),
-            pl.col("session_rv_proxy")
-            .shift(1)
-            .rolling_mean(5)
-            .over("asset")
-            .alias("har_rv_week"),
+            pl.col("session_rv_proxy").shift(1).rolling_mean(5).over("asset").alias("har_rv_week"),
         )
         .drop("session_rv_proxy")
     )
@@ -192,13 +188,15 @@ def _fit_predict(
             np.asarray(fit["coefficients"]),
             float(fit["sigma2"]),
         )
-    model = LGBMRegressor(
-        n_estimators=200,
-        learning_rate=0.05,
-        num_leaves=31,
-        min_child_samples=20,
-        verbosity=-1,
-        random_state=650,
+    model = TrainingRegressor(
+        dict(
+            n_estimators=200,
+            learning_rate=0.05,
+            num_leaves=31,
+            min_child_samples=20,
+            verbosity=-1,
+            random_state=650,
+        )
     ).fit(x_train, y_train)
     residuals = y_train - np.asarray(model.predict(x_train))
     sigma2 = float(residuals.var())
@@ -294,9 +292,11 @@ def main() -> None:
     )
     bars = pl.read_parquet(DEV_BARS)
     origins = panel.select("origin_id", "asset", "session_date", "forecast_origin_utc")
-    features = har.build_har_features(bars, origins).join(
-        panel.select("origin_id", "rv30", "b1q_atm_iv", *B2_RAW), on="origin_id", how="inner"
-    ).with_columns(pl.col("session_date").cast(pl.Date).cast(pl.Utf8))
+    features = (
+        har.build_har_features(bars, origins)
+        .join(panel.select("origin_id", "rv30", "b1q_atm_iv", *B2_RAW), on="origin_id", how="inner")
+        .with_columns(pl.col("session_date").cast(pl.Date).cast(pl.Utf8))
+    )
     harq_columns = [*har.HAR_COLUMNS, har.HARQ_COLUMN]
     ladders_b = {
         "HARQ": harq_columns,
