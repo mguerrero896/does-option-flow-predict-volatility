@@ -41,12 +41,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-import lightgbm
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from mds650.rp2.ladder import VARIANCE_FLOOR, _fit_boosted
 from mds650.rp2.panel import (
     B0_FEATURES,
     B1_FEATURES,
@@ -62,6 +60,7 @@ from mds650.rp2.preprocessing import (
     transform_features,
 )
 from mds650.rp2.qlike_objective import EXPONENT_CLIP, lightgbm_metric, lightgbm_objective
+from mds650.rp3.numpy_scoring import NumericEnsemble, read_verified_model
 
 type FloatArray = npt.NDArray[np.float64]
 type BoolArray = npt.NDArray[np.bool_]
@@ -145,7 +144,7 @@ class FrozenForecasters:
     """The deserialized program: two boosters, two preprocessors, one frozen index."""
 
     manifest: dict[str, object]
-    boosters: dict[str, lightgbm.Booster]
+    boosters: dict[str, NumericEnsemble]
     init_scores: dict[str, float]
     model_preprocessor: FittedPreprocessor
     index_preprocessor: FittedPreprocessor
@@ -254,6 +253,9 @@ def freeze(
     reproduce theta's recorded statistics, and a serialization that does not survive its
     own round trip.
     """
+
+    # Training is optional for inference and requires the full research environment.
+    from mds650.rp2.ladder import VARIANCE_FLOOR, _fit_boosted
 
     theta_payload = json.loads(theta_path.read_text(encoding="utf-8"))
     assert isinstance(theta_payload, dict)
@@ -402,6 +404,15 @@ def freeze(
     return manifest
 
 
+def _read_bounded(path: Path, limit: int) -> bytes:
+    """Refuse oversized inputs before allocating a complete file or decoding it."""
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("RP3_FROZEN_INPUT_TOO_LARGE")
+    return data
+
+
 def load_frozen(
     directory: Path, *, expected_manifest_sha256: str = SEALED_MANIFEST_SHA256
 ) -> FrozenForecasters:
@@ -414,7 +425,7 @@ def load_frozen(
     manifest_path = directory / MANIFEST_NAME
     if not manifest_path.is_file():
         raise FileNotFoundError(f"RP3_FROZEN_MANIFEST_MISSING:{manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(_read_bounded(manifest_path, 1024 * 1024).decode("utf-8"))
     assert isinstance(manifest, dict)
     digest = _canonical_sha256(manifest)
     if manifest.get("self_sha256") != digest:
@@ -427,14 +438,14 @@ def load_frozen(
     if {name: record["file"] for name, record in models.items()} != _MODEL_FILES:
         raise ValueError("RP3_FROZEN_MODEL_LAYOUT_MISMATCH")
 
-    # Approve both files before invoking the native parser. Pass the exact bytes
+    # Approve both files before calling the NumPy reader. Pass the exact bytes
     # we checked, without reopening a path between verification and decoding.
     verified: dict[str, bytes] = {}
     init_scores: dict[str, float] = {}
     for name, filename in _MODEL_FILES.items():
         record = models[name]
         assert isinstance(record, dict)
-        data = (directory / filename).read_bytes()
+        data = _read_bounded(directory / filename, 16 * 1024 * 1024)
         if hashlib.sha256(data).hexdigest() != record["sha256"]:
             raise ValueError(f"RP3_FROZEN_MODEL_HASH_MISMATCH:{name}")
         verified[name] = data
@@ -442,9 +453,7 @@ def load_frozen(
         assert isinstance(init_score, float)
         init_scores[name] = init_score
 
-    boosters = {
-        name: lightgbm.Booster(model_str=data.decode("utf-8")) for name, data in verified.items()
-    }
+    boosters = {name: read_verified_model(data) for name, data in verified.items()}
     model_pre = manifest["model_preprocessor"]
     index_block = manifest["index"]
     assert isinstance(model_pre, dict)

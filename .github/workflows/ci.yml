@@ -89,6 +89,10 @@ jobs:
         run: uv run ruff check src scripts tests
       - name: Mypy (strict)
         run: uv run mypy src scripts
+      - name: Verify locked RP3 scoring without LightGBM
+        run: |
+          uv run --locked --isolated --only-group rp3-score --no-build --python 3.12 python -I -B scripts/rp3_score_isolated.py --self-check
+          uv run --locked --isolated --only-group rp3-score --no-build --python 3.12 python -I -B scripts/rp3_score_isolated.py --help
       - name: Scan public checkout, origin and tag history for high-confidence secrets
         run: uv run python scripts/scan_public_secrets.py --include-tags
       - name: Export locked runtime dependencies for audit

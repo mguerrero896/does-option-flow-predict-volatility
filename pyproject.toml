@@ -48,6 +48,17 @@ explicit = true
 torch = [{ index = "pytorch-cu130" }]
 
 [dependency-groups]
+# Inference-only environment for the sealed RP3 pair and the batch command.
+# The project, training dependencies and dev tools are intentionally separate.
+rp3-score = [
+  "exchange-calendars>=4.11,<5",
+  "numpy>=2,<3",
+  "pandas>=3.0.5,<4",
+  "polars>=1.35,<2",
+  "pydantic>=2.12,<3",
+  "pydantic-settings>=2.11,<3",
+  "tzdata>=2025.2,<2027",
+]
 dev = [
   "coverage>=7.10,<8",
   "mypy>=1.18,<3",
