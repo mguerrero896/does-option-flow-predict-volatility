@@ -50,12 +50,38 @@ order and frozen preprocessing. It never loads native model code or falls
 back to another parser. It does not accept arbitrary new model families.
 This profile excludes training, model explanations and other experiments.
 
+### Temporary isolation of native training
+
 [GHSA-fhjh-xqqj-cjf5](https://github.com/advisories/GHSA-fhjh-xqqj-cjf5)
-affects LightGBM through 4.7.0. The full research environment still declares
-that dependency. Treat it as affected, avoid external models and defer work
-that needs the affected functionality. Keep the full dependency audit in
-place. Before resuming those uses, require a reviewed fixed release, an
-updated lock, clean audits and verification against the frozen predictions.
+affects LightGBM through 4.7.0 when computing contributions for a manipulated
+model. The pinned training package is **still affected**. Keep its alert open.
+Do not import external models, request SHAP contributions or install the
+training group in the main environment.
+
+Run `uv sync --locked` after upgrading. It removes stale native installations
+from the project environment. Scoring, imports and non-boosted fits run
+without LightGBM. Fresh boosted fits start a separate temporary interpreter
+on demand via `uv run --locked --isolated --only-group native-training --no-build`.
+Keep uv on PATH. The first fit needs access to the locked binary packages or
+a populated uv cache. If unavailable, the fit fails explicitly.
+
+The worker receives numeric samples and allowlisted settings through pipes.
+It supports fitting, live predictions, gain and split importances and one-way
+export of freshly trained trees. Handles expire with the worker. The process
+has a separate environment and a reduced set of environment variables.
+It runs under the current OS user and can still reach that user's files.
+Only run a reviewed checkout or wheel and trusted training inputs.
+
+Audit the training group separately from the standard runtime. A finding
+here remains actionable even when the standard runtime audit is clean.
+
+```sh
+uv export --locked --only-group native-training --no-emit-project --output-file training-requirements.txt
+uvx pip-audit --strict --disable-pip --requirement training-requirements.txt
+```
+
+Require an upstream fix, an updated lock, clean audits and numerical
+agreement with the sealed forecasters before lifting these restrictions.
 
 ## Non-goals
 

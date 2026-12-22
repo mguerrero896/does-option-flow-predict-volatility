@@ -112,11 +112,38 @@ def test_unsupported_inputs_fail_closed(data: bytes, reason: str) -> None:
     [([], "RP3_ISOLATION_REQUIRED"), (["-I"], "RP3_LIGHTGBM_PRESENT")],
 )
 def test_isolated_launcher_refuses_full_environment(flags: list[str], reason: str) -> None:
+    # The standard environment is now clean. Exercise the same negative
+    # assertion against the real, separately installed training distribution.
+    command = [sys.executable]
+    if reason == "RP3_LIGHTGBM_PRESENT":
+        command = [
+            "uv",
+            "run",
+            "--locked",
+            "--isolated",
+            "--no-build",
+            "--only-group",
+            "native-training",
+            "--project",
+            str(ROOT),
+            "python",
+        ]
     result = subprocess.run(
-        [sys.executable, *flags, "-B", str(LAUNCHER), "--self-check"],
+        [*command, *flags, "-B", str(LAUNCHER), "--self-check"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode != 0
     assert reason in result.stderr
+
+
+def test_standard_install_is_sufficient_for_locked_scoring() -> None:
+    """Validate both sealed models in the same default installation used by CI."""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(LAUNCHER), "--self-check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

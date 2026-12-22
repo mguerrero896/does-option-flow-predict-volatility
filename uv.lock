@@ -589,7 +589,6 @@ dependencies = [
     { name = "exchange-calendars" },
     { name = "httpx" },
     { name = "jsonschema" },
-    { name = "lightgbm" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "polars" },
@@ -619,6 +618,14 @@ dev = [
     { name = "ruff" },
     { name = "types-psutil" },
 ]
+native-training = [
+    { name = "lightgbm" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "polars" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+]
 rp3-score = [
     { name = "exchange-calendars" },
     { name = "numpy" },
@@ -635,7 +642,6 @@ requires-dist = [
     { name = "exchange-calendars", specifier = ">=4.11,<5" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
-    { name = "lightgbm", specifier = ">=4.6,<5" },
     { name = "numpy", specifier = ">=2,<3" },
     { name = "pandas", specifier = ">=3.0.5,<4" },
     { name = "polars", specifier = ">=1.35,<2" },
@@ -661,6 +667,14 @@ dev = [
     { name = "pytest-timeout", specifier = ">=2.3,<3" },
     { name = "ruff", specifier = ">=0.14,<1" },
     { name = "types-psutil", specifier = ">=7,<8" },
+]
+native-training = [
+    { name = "lightgbm", specifier = "==4.7.0" },
+    { name = "numpy", specifier = ">=2,<3" },
+    { name = "pandas", specifier = ">=3.0.5,<4" },
+    { name = "polars", specifier = ">=1.35,<2" },
+    { name = "scikit-learn", specifier = ">=1.7,<2" },
+    { name = "scipy", specifier = ">=1.14,<2" },
 ]
 rp3-score = [
     { name = "exchange-calendars", specifier = ">=4.11,<5" },
