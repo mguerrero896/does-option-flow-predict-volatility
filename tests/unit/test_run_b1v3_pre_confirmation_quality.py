@@ -15,6 +15,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from run_b1v3_pre_confirmation_quality import (  # noqa: E402
+    _CLEAN_INSTALL_COMMANDS,
     _assert_target_blind_panel,
     build_quality_document,
 )
@@ -36,6 +37,20 @@ _GATES = (
     "spec_kit",
     "disk_gate",
 )
+
+
+def test_clean_install_requires_separate_native_import() -> None:
+    sync, standard, native = _CLEAN_INSTALL_COMMANDS
+    assert sync == ("uv", "sync", "--frozen", "--link-mode", "copy")
+    assert standard[:4] == ("uv", "run", "--locked", "python")
+    assert "find_spec('lightgbm')" in standard[-1] and "sys.exit(" in standard[-1]
+    assert native[:7] == (
+        "uv", "run", "--locked", "--isolated", "--only-group", "native-training", "--no-build",
+    )
+    assert "import lightgbm" in native[-1]
+    for cmd in (standard, native):
+        assert cmd[-5:-1] == ("python", "-I", "-B", "-c")
+        compile(cmd[-1], "<clean-install>", "exec")
 
 
 def test_quality_document_requires_every_gate_and_validates_schema() -> None:

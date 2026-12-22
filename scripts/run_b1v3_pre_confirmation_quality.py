@@ -26,6 +26,25 @@ from mds650.b1v3_confirmation import (  # noqa: E402
     validate_confirmation_plan_schema,
 )
 
+# Keep the clean installation check and verify the optional training import
+# separately. A successful native import in the main environment is a failure.
+_CLEAN_INSTALL_COMMANDS: Final[tuple[tuple[str, ...], ...]] = (
+    ("uv", "sync", "--frozen", "--link-mode", "copy"),
+    (
+        "uv", "run", "--locked", "python", "-I", "-B", "-c",
+        "import duckdb,polars,pyarrow,sklearn,importlib.util,sys; "
+        "sys.exit('NATIVE_IN_STANDARD_INSTALL') if importlib.util.find_spec('lightgbm') "
+        "is not None else print('standard_imports=PASS')",
+    ),
+    (
+        "uv", "run", "--locked", "--isolated", "--only-group", "native-training",
+        "--no-build", "python", "-I", "-B", "-c",
+        "import lightgbm; print('native_import=PASS')",
+    ),
+)
+# The immutable RP2 producer requires the full training profile for reproduction.
+_RESEARCH: Final = ("uv", "run", "--locked", "--isolated", "--group", "native-training")
+
 _GATES: Final[tuple[str, ...]] = (
     "focused_tests",
     "full_tests",
@@ -298,13 +317,13 @@ def run_pre_confirmation_quality(
     evidence: dict[str, str] = {}
     evidence["focused_tests"] = _run_commands(
         "focused_tests",
-        (("uv", "run", "pytest", "-q", *_focused_test_paths()),),
+        ((*_RESEARCH, "pytest", "-q", *_focused_test_paths()),),
         log_root=log_root,
         data_root=data_root,
     )
     full_hash = _run_commands(
         "full_tests_with_coverage",
-        (("uv", "run", "pytest", "--cov=mds650", "--cov-report=term-missing"),),
+        ((*_RESEARCH, "pytest", "--cov=mds650", "--cov-report=term-missing"),),
         log_root=log_root,
         data_root=data_root,
     )
@@ -318,7 +337,7 @@ def run_pre_confirmation_quality(
     )
     evidence["mypy"] = _run_commands(
         "mypy",
-        (("uv", "run", "mypy", "src", "scripts"),),
+        ((*_RESEARCH, "mypy", "src", "scripts"),),
         log_root=log_root,
         data_root=data_root,
     )
@@ -373,16 +392,7 @@ def run_pre_confirmation_quality(
     clean_environment["UV_PROJECT_ENVIRONMENT"] = str(clean_parent / ".venv")
     evidence["clean_install"] = _run_commands(
         "clean_install",
-        (
-            ("uv", "sync", "--frozen", "--link-mode", "copy"),
-            (
-                "uv",
-                "run",
-                "python",
-                "-c",
-                "import duckdb,lightgbm,polars,pyarrow,sklearn;print('imports=PASS')",
-            ),
-        ),
+        _CLEAN_INSTALL_COMMANDS,
         log_root=log_root,
         data_root=data_root,
         environment=clean_environment,

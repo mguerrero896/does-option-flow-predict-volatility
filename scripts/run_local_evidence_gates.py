@@ -22,6 +22,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
+# Keep the frozen RP2 implementation out of the standard dependency set.
+RESEARCH = ("uv", "run", "--locked", "--isolated", "--group", "native-training")
 CI_IGNORES = [
     "--ignore=tests/unit/test_independent_replication_panel.py",
 ]
@@ -191,16 +193,16 @@ def main(argv: list[str] | None = None) -> None:
             env=licensed_env,
         ),
         "mypy": _run(
-            "mypy", ["uv", "run", "mypy", "src", "scripts"], env=licensed_env
+            "mypy", [*RESEARCH, "mypy", "src", "scripts"], env=licensed_env
         ),
         "full-pytest": _run(
             "full-pytest",
-            ["uv", "run", "pytest", "tests", "-q"],
+            [*RESEARCH, "pytest", "tests", "-q"],
             env=licensed_env,
         ),
         "ci-sim": _run(
             "ci-sim (hermetic job replica)",
-            ["uv", "run", "pytest", "tests", "-q", *CI_IGNORES,
+            [*RESEARCH, "pytest", "tests", "-q", *CI_IGNORES,
              "--cov=src/mds650", "--cov-report=term", "--cov-fail-under=90"],
             env=_ci_sim_env(),
         ),
