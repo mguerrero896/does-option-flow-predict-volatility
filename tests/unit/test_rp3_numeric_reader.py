@@ -141,7 +141,19 @@ def test_isolated_launcher_refuses_full_environment(flags: list[str], reason: st
 def test_standard_install_is_sufficient_for_locked_scoring() -> None:
     """Validate both sealed models in the same default installation used by CI."""
     result = subprocess.run(
-        [sys.executable, "-I", "-B", str(LAUNCHER), "--self-check"],
+        [
+            "uv",
+            "run",
+            "--locked",
+            "--isolated",
+            "--no-dev",
+            "python",
+            "-I",
+            "-B",
+            str(LAUNCHER),
+            "--self-check",
+        ],
+        cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,

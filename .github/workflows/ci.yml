@@ -88,7 +88,12 @@ jobs:
       - name: Ruff
         run: uv run ruff check src scripts tests
       - name: Mypy (strict)
-        run: uv run mypy src scripts
+        run: uv run --locked --isolated --group native-training mypy src scripts
+      - name: Exercise the default installation without native training
+        run: |
+          uv run --locked python -I -B -c "import importlib.util as u; assert u.find_spec('lightgbm') is None"
+          uv run --locked python -I -B scripts/rp3_score_isolated.py --self-check
+          uv run --locked pytest -q tests/unit/test_training_isolation.py tests/unit/test_rp3_numeric_reader.py tests/unit/test_rp3_numpy_scoring.py
       - name: Verify locked RP3 scoring without LightGBM
         run: |
           uv run --locked --isolated --only-group rp3-score --no-build --python 3.12 python -I -B scripts/rp3_score_isolated.py --self-check
@@ -151,7 +156,7 @@ jobs:
           uv run python scripts/scan_public_secrets.py --check-hook
       - name: Hermetic pytest with coverage gate
         run: >
-          uv run pytest tests -q
+          uv run --locked --isolated --group native-training pytest tests -q
           --ignore=tests/unit/test_independent_replication_panel.py
           --cov=src/mds650 --cov-report=term --cov-fail-under=90
       - name: Critical scientific producers have complete branch coverage
@@ -197,7 +202,7 @@ jobs:
           uv run python scripts/scan_public_secrets.py --check-hook
       - name: Scientific and documentary contracts
         run: >
-          uv run pytest
+          uv run --locked --isolated --group native-training pytest
           tests/contract/test_rp2_v3_feature_registry.py
           tests/contract/test_rp2_v3_research_contract.py
           tests/contract/test_rp2_v3_primary_model_producers.py

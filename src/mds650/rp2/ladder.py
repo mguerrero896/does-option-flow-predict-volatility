@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -26,8 +26,10 @@ from sklearn.linear_model import (  # type: ignore[import-untyped]
 )
 from sklearn.preprocessing import SplineTransformer  # type: ignore[import-untyped]
 
-from mds650 import training as lgb
 from mds650.rp2.qlike_objective import EXPONENT_CLIP, lightgbm_metric, lightgbm_objective
+
+if TYPE_CHECKING:  # lightgbm is imported lazily at call time; the types are not.
+    import lightgbm as lgb
 
 type FloatArray = npt.NDArray[np.float64]
 
@@ -193,7 +195,7 @@ def _fit_boosted(
     criterion: FloatArray,
     metric_name: str,
     record: dict[str, object] | None,
-) -> lgb.Fit:
+) -> lgb.Booster:
     """Choose the number of rounds on held-out training sessions, then refit on all of them.
 
     Two fits, and the reason for the second is that the round count is the only thing this
@@ -206,30 +208,37 @@ def _fit_boosted(
     and the refit are given different rows.
     """
 
-    # The worker only implements the two audited objectives. Never serialize
-    # callbacks, input model text or arbitrary objects across its numeric pipe.
-    if metric is not lightgbm_metric or (
-        objective is not None and objective is not lightgbm_objective
-    ):
-        raise ValueError("UNREGISTERED_TREE_CRITERION")
+    import lightgbm as lgb
 
-    def dataset(mask: npt.NDArray[np.bool_]) -> lgb.Arrays:
-        return {"x": design[mask], "y": label[mask], "criterion": criterion[mask]}
+    def dataset(mask: npt.NDArray[np.bool_]) -> lgb.Dataset:
+        scores = None if init_score is None else np.full(int(mask.sum()), init_score)
+        return lgb.Dataset(
+            design[mask], label=label[mask], init_score=scores, free_raw_data=False
+        )
+
+    def bound(mask: npt.NDArray[np.bool_]) -> dict[str, object]:
+        if objective is None:
+            return parameters
+        return {**parameters, "objective": objective(criterion[mask])}
 
     inner_valid, index = _inner_validation_split(train, sessions)
     inner_fit = train & ~inner_valid
-    validation = {"valid_" + name: arr for name, arr in dataset(inner_valid).items()}
+    feval = metric(criterion[inner_valid])
+    history: dict[str, dict[str, list[float]]] = {}
     search = lgb.train(
-        parameters,
-        dataset(inner_fit) | validation,
+        bound(inner_fit),
+        dataset(inner_fit),
         num_boost_round=_LIGHTGBM_MAX_ROUNDS,
-        init_score=init_score,
-        custom=objective is not None,
-        patience=_LIGHTGBM_EARLY_STOPPING_ROUNDS,
+        valid_sets=[dataset(inner_valid)],
+        feval=feval,
+        callbacks=[
+            lgb.early_stopping(_LIGHTGBM_EARLY_STOPPING_ROUNDS, verbose=False),
+            lgb.record_evaluation(history),
+        ],
     )
     selected = max(int(search.best_iteration), 1)
     if record is not None:
-        curve = search.curve
+        curve = next(iter(next(iter(history.values())).values()))
         record.update(
             {
                 "selected_rounds": selected,
@@ -252,13 +261,7 @@ def _fit_boosted(
                 ),
             }
         )
-    return lgb.train(
-        parameters,
-        dataset(train),
-        num_boost_round=selected,
-        init_score=init_score,
-        custom=objective is not None,
-    )
+    return lgb.train(bound(train), dataset(train), num_boost_round=selected)
 
 
 def fit_lightgbm(
@@ -532,7 +535,6 @@ def fit_ladder_model(
     if record is not None:
         raise ValueError("RP2_LADDER_NONBOOSTED_RECORD")
     return LADDER[model_name](design, target, train)
-
 
 #: Families that count as genuinely independent for the two-family requirement.
 def assert_primary_models(models: Sequence[str]) -> None:

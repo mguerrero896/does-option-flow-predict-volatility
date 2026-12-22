@@ -60,7 +60,7 @@ training group in the main environment.
 
 Run `uv sync --locked` after upgrading. It removes stale native installations
 from the project environment. Scoring, imports and non-boosted fits run
-without LightGBM. Fresh boosted fits start a separate temporary interpreter
+without LightGBM. Outside the frozen RP2 ladder, fresh boosted fits start a separate temporary interpreter
 on demand via `uv run --locked --isolated --only-group native-training --no-build`.
 Keep uv on PATH. The first fit needs access to the locked binary packages or
 a populated uv cache. If unavailable, the fit fails explicitly.
@@ -71,6 +71,27 @@ export of freshly trained trees. Handles expire with the worker. The process
 has a separate environment and a reduced set of environment variables.
 It runs under the current OS user and can still reach that user's files.
 Only run a reviewed checkout or wheel and trusted training inputs.
+
+#### Reproducing the registered RP2 study
+
+The registered RP2 ladder is itself a hash-bound scientific input. It still
+imports LightGBM directly, and only when retraining boosted models. Run
+trusted research entry points that use that branch (including regeneration
+of frozen models), the complete test suite and strict type checking in a
+fresh, disposable training environment. For example:
+
+    uv run --locked --isolated --group native-training pytest
+    uv run --locked --isolated --group native-training mypy src scripts
+
+Use the same prefix before a trusted research command instead of installing
+LightGBM in the default environment. This profile runs the original research
+code with direct native access. The worker protocol above does not restrict
+arbitrary Python code in that profile. Use only reviewed code and numerical
+inputs. Never give the profile external models or request contributions.
+Normal locked scoring and the default installation do not need this profile.
+The ordinary test command without this prefix cannot retrain the RP2 ladder.
+
+#### Checking the optional dependency
 
 Audit the training group separately from the standard runtime. A finding
 here remains actionable even when the standard runtime audit is clean.

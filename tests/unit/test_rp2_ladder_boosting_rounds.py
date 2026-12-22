@@ -46,8 +46,7 @@ def test_the_number_of_boosting_rounds_actually_run_depends_on_the_data(
 ) -> None:
     """The direct reproduction: today every fit runs the same literal, whatever it is fed."""
 
-    # Observe the real round requests at the isolated training boundary.
-    from mds650 import training as lgb
+    import lightgbm as lgb
 
     real_train = lgb.train
     requested: list[int] = []

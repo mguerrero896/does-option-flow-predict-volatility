@@ -5,8 +5,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
-from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
@@ -19,8 +19,23 @@ from mds650 import training
 from mds650._training_wire import MAX_BYTES, MAX_HEADER, receive, send
 
 
+def test_normal_installation_excludes_native_training() -> None:
+    # This must also run from the separate environment for the frozen RP2 tests.
+    check = (
+        "from importlib.util import find_spec; "
+        "assert find_spec('lightgbm') is None; "
+        "import mds650.modeling, mds650.rp2.ladder, mds650.rp3.frozen_forecasters; "
+        "assert find_spec('lightgbm') is None"
+    )
+    subprocess.run(
+        ["uv", "run", "--locked", "--isolated", "--no-dev", "python", "-I", "-B", "-c", check],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+    )
+
+
 def test_fresh_fit_only_and_no_ambient_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert find_spec("lightgbm") is None
+    previous = sys.modules.get("lightgbm")
     training.close_worker()
     monkeypatch.setenv("SAMPLE_PRIVATE_VALUE", "no inheritance")
     original = training.subprocess.Popen
@@ -45,7 +60,7 @@ def test_fresh_fit_only_and_no_ambient_tokens(monkeypatch: pytest.MonkeyPatch) -
         assert owner.prefix != Path(sys.prefix).resolve()
         assert "--isolated" in seen[0] and "--locked" in seen[0]
         assert seen[0][seen[0].index("--only-group") + 1] == "native-training"
-        assert "lightgbm" not in sys.modules
+        assert sys.modules.get("lightgbm") is previous
         second = clone(model).fit(sparse.csr_matrix(x), y)
         expected = first.predict(x)
         assert np.isfinite(expected).all() and np.ptp(expected) > 0
@@ -67,7 +82,7 @@ def test_fresh_fit_only_and_no_ambient_tokens(monkeypatch: pytest.MonkeyPatch) -
     assert owner.process.poll() == 0
     with pytest.raises(RuntimeError, match="FIT_EXPIRED"):
         first.predict(x)
-    assert "lightgbm" not in sys.modules
+    assert sys.modules.get("lightgbm") is previous
 
 
 def test_trained_export_is_one_way_and_repeatable() -> None:
