@@ -85,7 +85,7 @@ fi
 PUBCHECK=$(mktemp -d)/pub
 git -C "$MIRROR" worktree add --detach "$PUBCHECK" main >/dev/null 2>&1 || git clone -q "$MIRROR" "$PUBCHECK"
 echo "[publish] check 3: hermetic suite on the stripped public tree"
-(cd "$PUBCHECK" && env -u MDS650_EVIDENCE_ROOT uv run --project . pytest tests -q --ignore=tests/unit/test_independent_replication_panel.py --cov=src/mds650 --cov-report=term --cov-fail-under=90) || {
+(cd "$PUBCHECK" && env -u MDS650_EVIDENCE_ROOT uv run --locked --isolated --group native-training --project . pytest tests -q --ignore=tests/unit/test_independent_replication_panel.py --cov=src/mds650 --cov-report=term --cov-fail-under=90) || {
     echo "PUBLISH REFUSED: hermetic suite FAILS on the stripped public tree" >&2; exit 1; }
 # Check 4: scan the exact stripped branch history before it reaches GitHub.
 echo "[publish] check 4: public-history secret scan on the stripped tree"

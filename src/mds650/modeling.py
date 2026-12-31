@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from lightgbm import LGBMRegressor
 from sklearn.compose import ColumnTransformer  # type: ignore[import-untyped]
 from sklearn.linear_model import GammaRegressor  # type: ignore[import-untyped]
 from sklearn.pipeline import Pipeline  # type: ignore[import-untyped]
@@ -16,6 +15,8 @@ from sklearn.preprocessing import (  # type: ignore[import-untyped]
     OneHotEncoder,
     StandardScaler,
 )
+
+from mds650.training import TrainingRegressor
 
 MODEL_ROLES = frozenset({"gamma_glm_confirmatory", "lightgbm_robustness"})
 
@@ -82,14 +83,16 @@ def _model_for_role(
         if unexpected := set(parameters) - allowed:
             raise ValueError(f"UNKNOWN_LIGHTGBM_PARAMETERS:{','.join(sorted(unexpected))}")
         model_parameters: dict[str, Any] = dict(parameters)
-        return LGBMRegressor(
-            objective="gamma",
-            random_state=seed,
-            deterministic=True,
-            force_col_wise=True,
-            n_jobs=1,
-            verbosity=-1,
-            **model_parameters,
+        return TrainingRegressor(
+            dict(
+                objective="gamma",
+                random_state=seed,
+                deterministic=True,
+                force_col_wise=True,
+                n_jobs=1,
+                verbosity=-1,
+                **model_parameters,
+            )
         )
     raise ValueError(f"UNKNOWN_MODEL_ROLE:{role}")
 

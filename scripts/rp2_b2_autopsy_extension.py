@@ -134,16 +134,14 @@ def build_indices(
     theta = _ridge_solve(design_b2[train], residual[train], penalty)
     linear_index = _standardised(np.asarray(design_b2 @ theta, dtype=np.float64), train)
 
-    import lightgbm as lgb
+    from mds650 import training as lgb
 
     booster = lgb.train(
         TREE_PARAMS,
-        lgb.Dataset(design_b2[train], label=residual[train]),
+        {"x": design_b2[train], "y": residual[train]},
         num_boost_round=TREE_ROUNDS,
     )
-    tree_index = _standardised(
-        np.asarray(booster.predict(design_b2), dtype=np.float64), train
-    )
+    tree_index = _standardised(np.asarray(booster.predict(design_b2), dtype=np.float64), train)
     return {"linear_index": linear_index, "tree_index": tree_index}, design_base
 
 
@@ -237,8 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     remaining_gain = float(session_gain[finite][session_flow[finite] < threshold].mean())
     print(f"\nD3 ({best_family}+{best_index}): spearman rho(flow, gain) = {rho:+.3f}")
     print(
-        f"   mean gain in the top flow quintile: {top_gain:+.5f} | "
-        f"remainder: {remaining_gain:+.5f}"
+        f"   mean gain in the top flow quintile: {top_gain:+.5f} | remainder: {remaining_gain:+.5f}"
     )
 
     document: dict[str, object] = {
@@ -273,9 +270,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     document["generated_at_utc"] = datetime.now(UTC).isoformat()
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
-        json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    args.output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"\nwritten: {args.output}")
     return 0
 

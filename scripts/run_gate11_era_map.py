@@ -22,12 +22,12 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from lightgbm import LGBMRegressor
 from sklearn.linear_model import Ridge  # type: ignore[import-untyped]
 from sklearn.preprocessing import StandardScaler  # type: ignore[import-untyped]
 
 from mds650 import har, inference
 from mds650.config import effective_data_root, provisional_data_root
+from mds650.training import TrainingRegressor
 
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = provisional_data_root()
@@ -150,11 +150,7 @@ def _prepare(spec: dict[str, Any]) -> pl.DataFrame:
     )
     if spec.get("log_b0_rv"):
         frame = frame.with_columns(
-            [
-                pl.col(c).clip(lower_bound=FLOOR).log()
-                for c in spec["b0"]
-                if "rv" in c
-            ]
+            [pl.col(c).clip(lower_bound=FLOOR).log() for c in spec["b0"] if "rv" in c]
         )
     for column in spec.get("log_columns", []):
         frame = frame.with_columns(pl.col(column).clip(lower_bound=FLOOR).log())
@@ -186,13 +182,15 @@ def _fit_predict(
         prediction = np.asarray(model.predict(scaler.transform(x_test)), dtype=np.float64)
         return np.exp(prediction + sigma2 / 2.0)
     if family == "lightgbm":
-        model = LGBMRegressor(
-            n_estimators=200,
-            learning_rate=0.05,
-            num_leaves=31,
-            min_child_samples=20,
-            verbosity=-1,
-            random_state=650,
+        model = TrainingRegressor(
+            dict(
+                n_estimators=200,
+                learning_rate=0.05,
+                num_leaves=31,
+                min_child_samples=20,
+                verbosity=-1,
+                random_state=650,
+            )
         ).fit(x_train, y_train)
         residuals = y_train - np.asarray(model.predict(x_train))
         sigma2 = float(residuals.var())

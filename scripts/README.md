@@ -144,6 +144,7 @@ every producer receives the same run identity, configuration and invariant check
 | `scripts/rp3_acquire_batch.py` | Acquire bounded post-window RP3 evaluation batches without opening outcomes. |
 | `scripts/rp3_build_eval_panels.py` | Build one RP3 evaluation batch from configured external stores. |
 | `scripts/rp3_score_batch.py` | Bank row-level RP3 forecasts and outcomes without computing aggregate results. |
+| `scripts/rp3_score_isolated.py` | Check the sealed pair or launch approved RP3 scoring without LightGBM. See SECURITY.md. |
 | `scripts/run_canonical_validation.py` | Builds hash-bound canonical RV30 comparison evidence offline from registered predictions. |
 | `scripts/run_gate10_positive_findings.py` | Gate 10 (decision 56a): formalizes every cross-family B0/B1/B2 contrast from frozen forecasts. |
 | `scripts/run_gate11_era_map.py` | Gate 11 (decision 56b): era-information map 2024-2026 with a fixed per-era model ladder. |

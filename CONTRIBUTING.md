@@ -45,8 +45,13 @@ The hermetic Tier 1 suite runs from a clean clone with no credentials:
 
 ```bash
 uv sync --locked
-MDS650_PANEL_GUARD_MAY_SKIP=1 MDS650_UW_LATENCY_FRESHNESS_MAY_SKIP=1 uv run pytest tests -q --ignore=tests/unit/test_independent_replication_panel.py --cov=src/mds650 --cov-report=term --cov-fail-under=90
+MDS650_PANEL_GUARD_MAY_SKIP=1 MDS650_UW_LATENCY_FRESHNESS_MAY_SKIP=1 uv run --locked --isolated --group native-training pytest tests -q --ignore=tests/unit/test_independent_replication_panel.py --cov=src/mds650 --cov-report=term --cov-fail-under=90
 ```
+
+The locked default installation is LightGBM-free. The temporary group restores
+the original RP2 training environment for this test run. Use only trusted
+checkouts and inputs. See [the isolation limits](SECURITY.md#temporary-isolation-of-native-training).
+Run strict type checking with `uv run --locked --isolated --group native-training mypy src scripts`.
 
 The flags allow only the licensed-panel checks and live UW snapshot regeneration to skip
 when those stores are absent. Provider calls,

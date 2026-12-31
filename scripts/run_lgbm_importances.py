@@ -16,9 +16,9 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from lightgbm import LGBMRegressor
 
 from mds650.config import provisional_data_root
+from mds650.training import TrainingRegressor
 
 REPO = Path(__file__).resolve().parents[1]
 DATA_ROOT = provisional_data_root()
@@ -106,13 +106,15 @@ def main() -> None:
         )
         x_train = train.select(features).to_numpy().astype(np.float64)
         y_train = np.log(np.maximum(train["rv30"].to_numpy().astype(np.float64), 1e-12))
-        model = LGBMRegressor(
-            n_estimators=200,
-            learning_rate=0.05,
-            num_leaves=31,
-            min_child_samples=20,
-            verbosity=-1,
-            random_state=650,
+        model = TrainingRegressor(
+            dict(
+                n_estimators=200,
+                learning_rate=0.05,
+                num_leaves=31,
+                min_child_samples=20,
+                verbosity=-1,
+                random_state=650,
+            )
         ).fit(x_train, y_train)
         gains = model.booster_.feature_importance(importance_type="gain")
         splits = model.booster_.feature_importance(importance_type="split")

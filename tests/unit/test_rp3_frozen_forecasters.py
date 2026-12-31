@@ -133,9 +133,11 @@ def test_freeze_round_trips_real_models_and_scores_only_future_rows(tmp_path: Pa
     output = tmp_path / "frozen"
 
     manifest = sut.freeze(panel_root, theta_path, output)
-    frozen = sut.load_frozen(output)
+    frozen = sut.load_frozen(output, expected_manifest_sha256=str(manifest["self_sha256"]))
     future = panel.with_columns(pl.lit("2026-07-20").alias("session_date"))
     predictions = frozen.predict(future)
+    with pytest.raises(ValueError, match="RP3_FROZEN_MANIFEST_UNTRUSTED"):
+        sut.load_frozen(output)
 
     assert manifest["training_rows"] == panel.height
     assert manifest["latest_training_session"] <= sut.TRAINING_WINDOW_END
@@ -149,8 +151,8 @@ def test_freeze_round_trips_real_models_and_scores_only_future_rows(tmp_path: Pa
 def test_frozen_preprocessor_round_trip_and_index_column_guard(tmp_path: Path) -> None:
     panel_root, theta_path, panel, _theta = _panel_fixture(tmp_path / "panels")
     output = tmp_path / "frozen"
-    sut.freeze(panel_root, theta_path, output)
-    frozen = sut.load_frozen(output)
+    manifest = sut.freeze(panel_root, theta_path, output)
+    frozen = sut.load_frozen(output, expected_manifest_sha256=str(manifest["self_sha256"]))
     payload = sut._preprocessor_payload(frozen.model_preprocessor)
 
     assert sut._preprocessor_from_payload(payload) == frozen.model_preprocessor
@@ -227,7 +229,7 @@ def test_freeze_rejects_round_trip_prediction_drift(
                 sut.EXPANDED_MODEL: np.zeros(frame.height),
             }
 
-    monkeypatch.setattr(sut, "load_frozen", lambda _directory: Drifted())
+    monkeypatch.setattr(sut, "load_frozen", lambda _directory, **_kwargs: Drifted())
 
     with pytest.raises(ValueError, match="RP3_FREEZE_ROUND_TRIP_DRIFT"):
         sut.freeze(panel_root, theta_path, tmp_path / "frozen")
@@ -248,8 +250,8 @@ def test_load_frozen_fails_closed_on_missing_or_tampered_bytes(tmp_path: Path) -
     with pytest.raises(ValueError, match="RP3_FROZEN_MANIFEST_HASH_MISMATCH"):
         sut.load_frozen(output)
 
-    sut.freeze(panel_root, theta_path, output)
+    fresh = sut.freeze(panel_root, theta_path, output)
     model = output / sut._MODEL_FILES[sut.BASE_MODEL]
     model.write_text(model.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="RP3_FROZEN_MODEL_HASH_MISMATCH:b1"):
-        sut.load_frozen(output)
+        sut.load_frozen(output, expected_manifest_sha256=str(fresh["self_sha256"]))

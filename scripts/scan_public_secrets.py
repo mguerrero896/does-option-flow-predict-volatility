@@ -206,13 +206,21 @@ def _is_verified_github_squash(repo: Path, object_id: str, content: bytes) -> bo
     with tempfile.TemporaryDirectory(prefix="mds650-gpg-") as gpg_home:
         env = os.environ.copy()
         env["GNUPGHOME"] = _gpg_path(Path(gpg_home))
-        imported = subprocess.run(
-            [gpg, "--batch", "--quiet", "--import", _gpg_path(GITHUB_WEB_FLOW_KEY)],
+        # Verification needs only the pinned public key, not gpg-agent or a
+        # private-key store. Build a fresh public keyring without importing keys
+        # into any existing installation. Git still must verify the signature
+        # and return the exact pinned fingerprint below.
+        prepared = subprocess.run(
+            [
+                gpg, "--batch", "--quiet", "--dearmor",
+                "--output", _gpg_path(Path(gpg_home) / "pubring.gpg"),
+                _gpg_path(GITHUB_WEB_FLOW_KEY),
+            ],
             capture_output=True,
             env=env,
             check=False,
         )
-        if imported.returncode != 0:
+        if prepared.returncode != 0:
             return False
         verified = subprocess.run(
             [
